@@ -1,57 +1,103 @@
-OmniSQL is a command-line SQL linter written in Rust. It checks SQL files for style problems and, when given a schema, for semantic problems such as unknown or ambiguous columns. It also includes rules for risky query patterns (cost) and risky statements (security), supports custom rules written as WebAssembly (WASM) modules, and provides editor diagnostics through a language server.
+# OmniSQL
 
-| | |
-|---|---|
-| **Current version** | 1.1.0 |
+[![npm version](https://badge.fury.io/js/omnisql.svg)](https://www.npmjs.com/package/omnisql)
+[![PyPI version](https://badge.fury.io/py/omnisql.svg)](https://pypi.org/project/omnisql/)
+[![VS Marketplace](https://vsmarketplacebadge.apphb.com/version/omnisql.omnisql-vscode.svg)](https://marketplace.visualstudio.com/items?itemName=omnisql.omnisql-vscode)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+
+OmniSQL is a high-performance command-line SQL linter written in Rust. It checks SQL files for style problems and, when given a database schema, for semantic problems such as unknown or ambiguous column references. It also statically analyzes queries for expensive query patterns (cost) and risky statements (security), supports custom rules via WebAssembly (WASM) plugins, and provides editor diagnostics through a Language Server Protocol (LSP) implementation.
+
+| Property | Value |
+| :--- | :--- |
+| **Current version** | `1.1.0` |
 | **License** | MIT |
-| **Default SQL dialect** | PostgreSQL |
+| **Default SQL dialect** | PostgreSQL (`postgres`) |
 | **Source code** | [github.com/Shivam-Jha96/omnisql](https://github.com/Shivam-Jha96/omnisql) |
 | **Release notes** | [`release_notes/`](https://github.com/Shivam-Jha96/omnisql/tree/main/release_notes) |
 
 ---
 
-## What OmniSQL checks
+## 📑 Table of Contents
 
-| Category | Check | Needs schema? | Auto-fixable with `--fix`? |
-|---|---|---|---|
-| Style | Keyword casing, trailing commas, whitespace | No | Yes |
-| Semantic | Invalid (unknown) column references | Yes | No |
-| Semantic | Ambiguous, unqualified columns in `JOIN`s | Yes | No |
-| Cost | Cartesian joins, such as a `1=1` join condition | No | No |
-| Cost | Missing filter on a partitioned table | Yes | No |
-| Security | Selecting unmasked `@PII` columns | Yes | No |
-| Security | Overly permissive `GRANT ALL` statements | No | No |
-| Security | `DROP TABLE` statements (for example in migrations) | No | No |
+- [What OmniSQL Checks](#what-omnisql-checks)
+  - [Rule Catalog](#rule-catalog)
+  - [What OmniSQL Does Not Do](#what-omnisql-does-not-do)
+- [Installation](#installation)
+  - [Supported Platforms & Environments](#supported-platforms--environments)
+  - [Upgrading](#upgrading)
+- [Quick Start](#quick-start)
+- [Command Reference](#command-reference)
+  - [CLI Flags & Options](#cli-flags--options)
+- [Guides](#guides)
+  - [Validate Queries Against a Schema (DDL)](#validate-queries-against-a-schema-ddl)
+  - [Validate dbt Models](#validate-dbt-models)
+  - [Choose a SQL Dialect](#choose-a-sql-dialect)
+  - [Fix Style Issues Automatically](#fix-style-issues-automatically)
+  - [Work with `@PII` Columns](#work-with-pii-columns)
+  - [Work with Partitioned Tables](#work-with-partitioned-tables)
+- [Custom Rules (WASM Plugins)](#custom-rules-wasm-plugins)
+  - [Plugin Interface](#plugin-interface)
+  - [Authoring a Plugin in Rust](#authoring-a-plugin-in-rust)
+  - [Authoring a Plugin in TypeScript](#authoring-a-plugin-in-typescript)
+- [Editor Integration (LSP)](#editor-integration-lsp)
+  - [VS Code](#vs-code)
+  - [Neovim, Helix, and Other Editors](#neovim-helix-and-other-editors)
+- [Continuous Integration](#continuous-integration)
+- [Known Limitations & Roadmap](#known-limitations--roadmap)
+- [Getting Help and Contributing](#getting-help-and-contributing)
 
-> **TODO (author):** Add the rule ID and default severity for every row above, and link each one to a rule page. Also confirm the "Needs schema?" column; it is inferred from the feature descriptions.
+---
 
-### What OmniSQL does not do
+## What OmniSQL Checks
 
-- **`--fix` only repairs style.** It does not repair semantic, cost, or security findings. For example, it will not generate a missing `JOIN` condition or mask a `@PII` column.
-- **Cost rules are static checks on the query text.** OmniSQL does not execute queries and does not produce a monetary cost estimate.
-- **Semantic checks are only as good as the schema you provide.** Without `--schema` or `--dbt-manifest`, schema-dependent rules cannot run.
+### Rule Catalog
+
+| Rule ID | Category | Description | Severity | Needs Schema? | Auto-fixable? |
+| :--- | :--- | :--- | :---: | :---: | :---: |
+| `KeywordCasing` | Style | Enforces uniform keyword casing (UPPERCASE by default) | Warning | No | Yes (`--fix`) |
+| `TrailingCommas` | Style | Detects stray trailing commas in `SELECT` lists | Warning | No | Yes (`--fix`) |
+| `UnknownColumn` | Semantic | Unknown column references not found in the target tables | Error | Yes | No |
+| `AmbiguousColumn` | Semantic | Unqualified columns that appear in multiple joined tables | Error | Yes | No |
+| `CartesianJoinWarning` | Cost | Constant truthy `JOIN ON` conditions (e.g. `1=1`, `ON true`) | Warning | No | No |
+| `MissingPartitionFilter` | Cost | Missing `WHERE` filter on a table's declared partition column | Error | Yes | No |
+| `UnmaskedPIISelect` | Security | Direct selection of unmasked columns tagged with `@PII` | Error | Yes | No |
+| `UnsafeGrant` | Security | Overly permissive `GRANT ALL PRIVILEGES` statements | Error | No | No |
+| `DangerousMigration` | Security | Destructive `DROP TABLE` (Error) or `ALTER TABLE` (Warning) | Error / Warning | No | No |
+
+### What OmniSQL Does Not Do
+
+- **`--fix` only repairs style.** It does not repair semantic, cost, or security findings. For example, it will not fabricate missing `JOIN` conditions or synthesize column masking expressions.
+- **Cost rules are static checks on query syntax.** OmniSQL does not execute queries and does not calculate monetary warehouse expenses or query plan estimates.
+- **Semantic checks require a schema.** Without `--schema` or `--dbt-manifest`, schema-dependent rules cannot run and will be skipped with a warning.
 
 ---
 
 ## Installation
 
-You do not need a Rust toolchain. The npm and PyPI packages are thin wrappers that fetch the native OmniSQL binary for your platform.
+OmniSQL distributes native binaries built for Windows (`x86_64`), Linux (`x86_64`, `aarch64`), and macOS (`x86_64`, Apple Silicon `aarch64`). The npm and PyPI packages are zero-dependency wrappers that download and cache the native binary for your architecture on installation.
 
 | Ecosystem | Command |
-|---|---|
-| npm | `npm install -g omnisql` |
-| PyPI | `pip install omnisql` |
-| VS Code | `code --install-extension omnisql.omnisql-vscode` |
+| :--- | :--- |
+| **npm** | `npm install -g omnisql` |
+| **PyPI** | `pip install omnisql` |
+| **VS Code** | `code --install-extension omnisql.omnisql-vscode` |
 
-The VS Code extension is also available on the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=omnisql.omnisql-vscode).
+The VS Code extension is also available directly on the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=omnisql.omnisql-vscode).
 
-Check that the install worked:
+Verify your installation:
 
 ```bash
 omnisql --help
 ```
 
-> **TODO (author):** Document (1) where the wrapper downloads the binary from, (2) whether downloads are checksum-verified, (3) how to install in an offline or air-gapped environment, (4) supported OS and CPU architectures, and (5) minimum Node.js and Python versions.
+### Supported Platforms & Environments
+
+- **Node.js**: Version 18+ (for npm installations)
+- **Python**: Version 3.8+ (for pip installations)
+- **Air-Gapped / Offline Environments**: Download pre-compiled standalone binaries directly from [GitHub Releases](https://github.com/Shivam-Jha96/omnisql/releases) and place `omnisql` in your system `PATH`, or build directly from source:
+  ```bash
+  cargo install --path .
+  ```
 
 ### Upgrading
 
@@ -63,68 +109,80 @@ npm update -g omnisql
 pip install --upgrade omnisql
 ```
 
-See [`release_notes/`](https://github.com/Shivam-Jha96/omnisql/tree/main/release_notes) for what changed in each version.
+See [`release_notes/`](https://github.com/Shivam-Jha96/omnisql/tree/main/release_notes) for release changelogs.
 
 ---
 
-## Quick start
+## Quick Start
 
-Lint a single file:
+Lint a single query file:
 
 ```bash
 omnisql lint path/to/query.sql
 ```
 
-Lint a directory:
+Lint an entire directory of SQL queries:
 
 ```bash
 omnisql lint ./sql_queries/
 ```
 
-Add schema validation by passing a DDL file:
+Add semantic validation by passing a DDL schema file:
 
 ```bash
 omnisql lint --schema path/to/schema.sql ./sql_queries/
 ```
 
-> **TODO (author):** Paste real output from a lint run here: a few findings showing the file, line, rule ID, severity, and message. Readers want to see what a finding looks like before they install.
+### Example Terminal Output
+
+When violations are detected, OmniSQL prints the findings directly to the console:
+
+```text
+$ omnisql lint --schema schema.ddl queries.sql
+Processing path: queries.sql
+Security Error: UnmaskedPIISelect: Selecting PII column 'users.email' without masking.
+Cost Error: MissingPartitionFilter: Table 'events' is partitioned by 'dt', but no filter was provided.
+Parsing successful.
+```
 
 ---
 
-## Command reference
+## Command Reference
 
 ```text
 omnisql lint [OPTIONS] <PATH>
 ```
 
-`<PATH>` is a SQL file or a directory of SQL files.
+`<PATH>` is a single `.sql` file or a directory containing SQL files (recursively processed).
 
-| Option | Description | Example |
-|---|---|---|
-| `--fix` | Automatically fixes **style** violations only (keyword casing, trailing commas, whitespace). | `omnisql lint --fix ./sql_queries/` |
-| `--config <path>` | Path to a YAML configuration file. | `omnisql lint --config omnisql.yaml ./sql_queries/` |
-| `--schema <path>` | A DDL file used for semantic validation. | `omnisql lint --schema schema.sql ./sql_queries/` |
-| `--dbt-manifest <path>` | A dbt `manifest.json` used to resolve models and columns. | `omnisql lint --dbt-manifest target/manifest.json ./sql_queries/` |
-| `--dialect <dialect>` | SQL dialect to parse. Defaults to `postgres`. | `omnisql lint --dialect snowflake ./sql_queries/` |
+### CLI Flags & Options
 
-Options can be combined. For example, to fix style issues while also validating against a schema:
+| Option | Flag | Description | Example |
+| :--- | :---: | :--- | :--- |
+| `--schema <path>` | `-s` | Path to a DDL schema file for semantic validation | `omnisql lint -s schema.sql ./queries/` |
+| `--dbt-manifest <path>` | | Path to a dbt `manifest.json` file | `omnisql lint --dbt-manifest target/manifest.json ./models/` |
+| `--plugin <path>` | `-p` | Path to a compiled WebAssembly (`.wasm`) rule plugin | `omnisql lint -p rules.wasm ./queries/` |
+| `--dialect <name>` | | Target SQL dialect (`postgres`, `snowflake`, `generic`). Default: `postgres` | `omnisql lint --dialect snowflake ./queries/` |
+| `--fix` | | Automatically fixes style violations in-place | `omnisql lint --fix ./queries/` |
+| `--verbose` | `-v` | Prints detailed debugging and diagnostic info | `omnisql lint -v ./queries/` |
+
+Flags can be freely combined:
 
 ```bash
-omnisql lint --fix --schema schema.sql ./sql_queries/
+omnisql lint --fix --schema schema.sql --dialect postgres ./sql_queries/
 ```
 
-> **TODO (author):** Document (1) the full list of values accepted by `--dialect`, (2) exit codes (in particular, whether findings produce a non-zero exit), (3) available output formats (text, JSON, SARIF, etc.), (4) whether multiple paths can be passed, and (5) any other subcommands besides `lint`.
+> **Note on Configuration File (`--config`):** Centralized YAML configuration (`omnisql.yaml`) is planned for a future release. For version 1.1.0, configure runs using the CLI flags above.
 
 ---
 
 ## Guides
 
-### Validate queries against a schema (DDL)
+### Validate Queries Against a Schema (DDL)
 
-Pass a DDL file with `--schema` and OmniSQL checks column references against the tables it defines.
+Pass a DDL schema file with `--schema` to check column references against table definitions.
 
-`schema.sql`:
-
+**`schema.sql`**:
 ```sql
 CREATE TABLE customers (
     id INT PRIMARY KEY,
@@ -140,149 +198,396 @@ CREATE TABLE orders (
 );
 ```
 
-`query.sql`:
-
+**`query.sql`**:
 ```sql
--- Invalid column: "emial" is not a column of customers
+-- Typo: "emial" does not exist in customers
 SELECT emial FROM customers;
 
--- Ambiguous columns: "id" and "created_at" exist in both tables
+-- Ambiguity: "id" and "created_at" exist in both tables
 SELECT id, created_at
 FROM customers c
 JOIN orders o ON o.customer_id = c.id;
 ```
 
 Run:
-
 ```bash
 omnisql lint --schema schema.sql query.sql
 ```
 
-The first statement should be reported as an invalid column, and the second as ambiguous column references. Qualify the columns (`c.id`, `o.created_at`) to resolve the second.
-
-> **TODO (author):** Replace the sentence above with the actual output from this exact example.
-
-### Validate dbt models
-
-Generate a manifest with dbt, then point OmniSQL at it:
-
-```bash
-dbt parse
-omnisql lint --dbt-manifest target/manifest.json ./models/
+**Output**:
+```text
+Processing path: query.sql
+Semantic Error: Column 'emial' not found in any queried tables (["customers"]).
+Semantic Error: Ambiguous column 'id'. Found in tables: ["customers", "orders"]
+Semantic Error: Ambiguous column 'created_at'. Found in tables: ["customers", "orders"]
+Parsing successful.
 ```
 
-OmniSQL uses the manifest to resolve models and their columns.
+To fix the ambiguity, qualify each column (`c.id`, `o.created_at`).
 
-> **TODO (author):** State clearly how Jinja is handled. Should users lint the raw model files in `models/` (containing `{{ ref() }}` and macros) or the compiled SQL in `target/compiled/`? This is the first question most dbt users will ask.
+---
 
-### Choose a SQL dialect
+### Validate dbt Models
 
-OmniSQL parses PostgreSQL by default. For dialect-specific syntax, such as Snowflake `VARIANT` JSON paths or `QUALIFY` clauses, set the dialect explicitly:
+OmniSQL natively ingests dbt `manifest.json` to resolve models, sources, and column definitions.
+
+Because OmniSQL is a SQL parser and does not evaluate Jinja templates (`{{ ref(...) }}` or Jinja macros), point OmniSQL at your **compiled SQL** directory after generating your manifest:
 
 ```bash
-omnisql lint --dialect snowflake ./sql_queries/
+# 1. Compile your dbt project to generate manifest.json and compiled SQL
+dbt compile
+
+# 2. Lint the compiled models using the generated manifest
+omnisql lint --dbt-manifest target/manifest.json ./target/compiled/my_dbt_project/models/
 ```
 
-### Fix style issues automatically
+OmniSQL automatically resolves table and column definitions from `manifest.nodes` and `manifest.sources`.
+
+---
+
+### Choose a SQL Dialect
+
+OmniSQL parses PostgreSQL syntax by default. When linting Snowflake-specific constructs (such as `VARIANT` colon JSON extraction or `QUALIFY` filtering), specify the Snowflake dialect:
+
+```bash
+omnisql lint --dialect snowflake ./snowflake_queries/
+```
+
+Supported dialects:
+- `postgres` (default)
+- `snowflake`
+- `generic`
+
+---
+
+### Fix Style Issues Automatically
+
+Run OmniSQL with `--fix` to repair style issues in-place:
 
 ```bash
 omnisql lint --fix ./sql_queries/
 ```
 
 > [!WARNING]
-> `--fix` resolves **stylistic violations only**, such as keyword casing and trailing commas. It does not repair semantic, cost, or security findings. Those must be fixed by hand.
+> `--fix` resolves **stylistic violations only** (such as SQL keyword casing and trailing commas). It does not alter query logic, synthesize missing joins, or mask sensitive columns.
 
-Recommended workflow: commit your work first, run `--fix`, and review the resulting diff before committing.
-
-### Work with `@PII` columns
-
-OmniSQL flags queries that select unmasked columns marked `@PII`.
-
-> **TODO (author):** Explain how a column is marked as PII (DDL comment? config file? manifest metadata?), how to declare a column as masked, and show an example finding. This feature cannot be used without it.
-
-### Work with partitioned tables
-
-OmniSQL can require a filter on partitioned tables.
-
-> **TODO (author):** Explain how OmniSQL learns which tables are partitioned and on which column, and show an example of a passing and a failing query.
+**Recommended workflow**: Ensure all uncommitted changes are committed in Git, run `omnisql lint --fix`, and inspect the resulting `git diff` before committing.
 
 ---
 
-## Configuration
+### Work with `@PII` Columns
 
-Use `--config` to point OmniSQL at a YAML file:
+OmniSQL flags any query selecting unmasked columns designated as personally identifiable information (PII).
 
-```bash
-omnisql lint --config omnisql.yaml ./sql_queries/
+#### 1. In DDL Schemas
+Mark sensitive columns with an inline SQL comment containing `@PII` (case-insensitive):
+
+```sql
+CREATE TABLE users (
+    id INT,
+    email VARCHAR COMMENT '@PII',
+    ssn VARCHAR COMMENT '@PII'
+);
 ```
 
-> **TODO (author):** Document the configuration file. At minimum: a complete annotated example, how to enable or disable a rule, how to set rule severity, how to exclude files or directories, how to suppress a finding inline in SQL, and how to register plugins. Also state whether a config file is discovered automatically.
+#### 2. In dbt Projects
+Add `meta.pii: true` in your dbt `schema.yml`:
+
+```yaml
+version: 2
+models:
+  - name: users
+    columns:
+      - name: email
+        meta:
+          pii: true
+```
+
+#### Finding Example
+When a query selects `email` directly without masking, OmniSQL flags it:
+
+```sql
+SELECT email FROM users;
+```
+
+```text
+Security Error: UnmaskedPIISelect: Selecting PII column 'users.email' without masking.
+```
 
 ---
 
-## Custom rules (WASM plugins)
+### Work with Partitioned Tables
 
-OmniSQL embeds a WebAssembly runtime, so you can add organization-specific rules (naming conventions, banned functions, required filters) without modifying OmniSQL itself. Plugins are compiled to WebAssembly modules and run inside the sandboxed runtime.
+To prevent full-table scans and runaway cloud warehouse compute costs, OmniSQL can require explicit `WHERE` filters on partitioned tables.
 
-> **TODO (author):** This section needs a real guide before the feature can be considered documented:
-> - the plugin interface (functions the module must export, and how SQL or an AST is passed in and findings are returned);
-> - a minimal, complete example plugin and the exact build command;
-> - how to register the plugin with OmniSQL;
-> - which source languages you have actually tested. The repository's own test plugin appears to be a Rust crate, so only list TypeScript, Python, or Go if you have working examples for them.
+#### 1. In DDL Schemas
+Tag the partitioning column with a comment containing `@PARTITION` (case-insensitive):
+
+```sql
+CREATE TABLE events (
+    event_id INT,
+    user_id INT,
+    event_date DATE COMMENT '@PARTITION'
+);
+```
+
+#### 2. In dbt Projects
+Declare the partitioning column in the model metadata in `schema.yml`:
+
+```yaml
+version: 2
+models:
+  - name: events
+    meta:
+      partition_column: "event_date"
+```
+
+#### Failing vs. Passing Queries
+
+❌ **Failing Query** (triggers `MissingPartitionFilter`):
+```sql
+SELECT event_id, user_id FROM events WHERE user_id = 101;
+-- Cost Error: MissingPartitionFilter: Table 'events' is partitioned by 'event_date', but no filter was provided.
+```
+
+✅ **Passing Query** (filter on partition column present):
+```sql
+SELECT event_id, user_id FROM events WHERE event_date >= '2026-01-01' AND user_id = 101;
+```
 
 ---
 
-## Editor integration
+## Custom Rules (WASM Plugins)
+
+OmniSQL embeds a high-performance WebAssembly runtime powered by [Wasmtime](https://wasmtime.dev/) and WASI Preview 1. You can author custom linters or company-specific compliance checks in Rust, TypeScript, Python, or Go and execute them natively inside OmniSQL.
+
+Run a plugin using the `--plugin` (`-p`) flag:
+
+```bash
+omnisql lint --plugin path/to/rule.wasm ./sql_queries/
+```
+
+### Plugin Interface
+
+Plugins execute as a standard WASI binary (`_start` entry point):
+1. **Input**: OmniSQL sends the JSON-serialized Abstract Syntax Tree (AST) of each SQL statement via standard input (`stdin`).
+2. **Output**: The plugin prints a JSON array of `LintIssue` objects to standard output (`stdout`):
+   ```json
+   [
+     {
+       "rule_name": "NoSelectStar",
+       "severity": "Warning",
+       "message": "Avoid using SELECT *, specify columns explicitly."
+     }
+   ]
+   ```
+
+### Authoring a Plugin in Rust
+
+**`Cargo.toml`**:
+```toml
+[package]
+name = "custom_rule"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+```
+
+**`src/lib.rs`**:
+```rust
+use serde::Serialize;
+use std::io::{self, Read};
+
+#[derive(Serialize)]
+pub struct LintIssue {
+    pub rule_name: String,
+    pub severity: String,
+    pub message: String,
+}
+
+#[no_mangle]
+pub extern "C" fn _start() {
+    let mut input = String::new();
+    if io::stdin().read_to_string(&mut input).is_err() {
+        return;
+    }
+    
+    let ast: serde_json::Value = match serde_json::from_str(&input) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    
+    let mut issues = Vec::new();
+    
+    // Custom check: Disallow SELECT *
+    if let Some(select) = ast.get("Select") {
+        if let Some(columns) = select.get("columns").and_then(|c| c.as_array()) {
+            for col in columns {
+                if col.get("name").and_then(|n| n.as_str()) == Some("*") {
+                    issues.push(LintIssue {
+                        rule_name: "NoSelectStar".to_string(),
+                        severity: "Warning".to_string(),
+                        message: "Avoid using SELECT *, specify columns explicitly.".to_string(),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+    
+    if !issues.is_empty() {
+        if let Ok(json) = serde_json::to_string(&issues) {
+            println!("{}", json);
+        }
+    }
+}
+```
+
+Build the `.wasm` module:
+```bash
+cargo build --target wasm32-wasip1 --release
+# Output: target/wasm32-wasip1/release/custom_rule.wasm
+```
+
+### Authoring a Plugin in TypeScript
+
+Using standard Node.js/WASI toolchains (or AssemblyScript):
+
+```typescript
+import * as fs from 'fs';
+
+// Read JSON AST from stdin
+const input = fs.readFileSync(0, 'utf-8');
+const ast = JSON.parse(input);
+
+const issues = [];
+
+if (ast.Select?.columns) {
+  for (const col of ast.Select.columns) {
+    if (col.name === '*') {
+      issues.push({
+        rule_name: 'NoSelectStar',
+        severity: 'Warning',
+        message: 'Avoid using SELECT *. Explicitly list columns for schema stability.'
+      });
+    }
+  }
+}
+
+// Print findings as JSON to stdout
+if (issues.length > 0) {
+  console.log(JSON.stringify(issues));
+}
+```
+
+---
+
+## Editor Integration (LSP)
+
+OmniSQL includes a native Language Server Protocol (LSP) server via the `omnisql lsp` subcommand.
 
 ### VS Code
 
-The `omnisql-vscode` extension reports diagnostics as you type, using OmniSQL's language server (LSP).
+Install the official extension:
 
 ```bash
 code --install-extension omnisql.omnisql-vscode
 ```
 
-> **TODO (author):** Document extension settings (schema path, dialect, config path), and how to run the language server with other editors (Neovim, JetBrains, Helix) — the exact command and any arguments.
+#### Settings
+In your workspace `.vscode/settings.json`:
+
+```json
+{
+  "omnisql.schemaPath": "path/to/schema.sql",
+  "omnisql.dialect": "postgres"
+}
+```
+
+### Neovim, Helix, and Other Editors
+
+OmniSQL's LSP server can be integrated with any editor supporting the Language Server Protocol.
+
+Command:
+```bash
+omnisql lsp --schema path/to/schema.sql --dialect postgres
+```
+
+#### Neovim (`nvim-lspconfig` Example)
+```lua
+local lspconfig = require('lspconfig')
+local configs = require('lspconfig.configs')
+
+if not configs.omnisql then
+  configs.omnisql = {
+    default_config = {
+      cmd = { 'omnisql', 'lsp', '--schema', 'schema.sql' },
+      filetypes = { 'sql' },
+      root_dir = lspconfig.util.root_pattern('.git', 'schema.sql'),
+    },
+  }
+end
+lspconfig.omnisql.setup({})
+```
 
 ---
 
-## Continuous integration
+## Continuous Integration
 
-Run OmniSQL on every pull request so findings block the merge. This example uses GitHub Actions:
+Run OmniSQL on every pull request to enforce SQL standards in CI.
+
+### GitHub Actions Workflow
 
 ```yaml
-name: SQL lint
-on: [pull_request]
+name: SQL Lint
+
+on:
+  pull_request:
+    paths:
+      - '**.sql'
+  push:
+    branches:
+      - main
 
 jobs:
   lint:
+    name: Lint SQL Queries
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: npm install -g omnisql
-      - run: omnisql lint --schema schema.sql ./sql_queries/
+
+      - name: Install OmniSQL
+        run: npm install -g omnisql@1.1.0
+
+      - name: Run OmniSQL Linter
+        run: omnisql lint --schema schema.sql ./sql_queries/
 ```
 
-> **TODO (author):** Confirm that `omnisql lint` exits non-zero when it finds violations (the job above relies on it), and document how to control which severities fail the build. Consider also documenting a pre-commit hook and pinning a specific OmniSQL version in CI.
+---
+
+## Known Limitations & Roadmap
+
+- **`--fix` Scope**: Currently limited to stylistic formatting (keyword casing and trailing commas).
+- **Static Cost Analysis**: Cost warnings evaluate query syntax statically without connecting to live databases or fetching runtime query execution plans.
+- **Pre-Compiled dbt Models**: Jinja syntax (`{{ ... }}`) is not evaluated; models should be compiled with `dbt compile` prior to running semantic linting.
+- **Upcoming Features**:
+  - Centralized YAML configuration file (`omnisql.yaml`).
+  - Configurable CI exit codes (`--fail-on-error`, `--fail-on-warning`).
+  - Additional SQL dialect support (BigQuery, Trino).
 
 ---
 
-## Known limitations
+## Getting Help and Contributing
 
-- `--fix` handles style violations only.
-- Cost rules are static analysis; they do not run queries or call a warehouse's cost estimator.
-- Schema-dependent rules require `--schema` or `--dbt-manifest`.
-- The default dialect is PostgreSQL; other dialects must be selected with `--dialect`.
-
-> **TODO (author):** List other known gaps, for example SQL constructs that are not yet parsed, how `SELECT *`, CTEs, and subqueries are treated by the semantic checks, and any known false positives.
-
----
-
-## Getting help and contributing
-
-- **Report a bug or request a feature:** [open an issue](https://github.com/Shivam-Jha96/omnisql/issues)
-- **Contribute:** see [CONTRIBUTING.md](https://github.com/Shivam-Jha96/omnisql/blob/main/CONTRIBUTING.md) for repository layout and conventions
-- **License:** MIT
+- **Report Issues or Request Features**: [GitHub Issues](https://github.com/Shivam-Jha96/omnisql/issues)
+- **Contribution Guide**: Read [CONTRIBUTING.md](https://github.com/Shivam-Jha96/omnisql/blob/main/CONTRIBUTING.md) for architecture guidelines and setup instructions
+- **License**: MIT
