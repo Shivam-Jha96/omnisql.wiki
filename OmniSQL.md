@@ -1,5 +1,3 @@
-# OmniSQL
-
 OmniSQL is a command-line SQL linter written in Rust. It checks SQL files for style problems and, when given a schema, for semantic problems such as unknown or ambiguous columns. It also includes rules for risky query patterns (cost) and risky statements (security), supports custom rules written as WebAssembly (WASM) modules, and provides editor diagnostics through a language server.
 
 | | |
